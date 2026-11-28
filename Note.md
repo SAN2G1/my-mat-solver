@@ -204,7 +204,6 @@ def solve(expr) :
 
 이를 입력 문법으로 적으면 다음과 같다. 
 
-
 """
 논리식 ::= 절 ("and" 절)* 
 
@@ -213,6 +212,8 @@ def solve(expr) :
 
 리터럴 ::= NAME
     | "not" NAME
+    | "true"
+    | "false"
 """
 
 시작은 논리식이여야 한다. 
@@ -261,4 +262,184 @@ Parser는 토큰의 순서가 CNF 문법에 맞는지 검사하고 AST를 만들
 my-solver.py를 만들고 거기에 입력을 넣으면 lexer와 parser가 ast를 만들고
 그 입력이 solver에게 들어가서 solver가 모든 경우의 수에 대해 value_of함수로 값을 구해보고 
 구해지는 값의 환경을 반환해 주면 SAT이고 아니면 UNSAT일 것이다. 
+
+# DPLL으로의 확장
+
+DPLL의 추론과정은 불 상수 전파(BCP, Boolean Constant Propagation)을 이용한다. 
+
+주어진 논리식의 변수 P를 모두 T로 대체하여 새로 나타난 단위절을 다시 T로 대체하는 과정을 반복한다. 
+
+그리하여 최종 논리식이 T가 나오면 Satisfiable이 되고 F이면 Unsatisfiable이 된다. 
+
+위 과정의 알고리즘은 아래와 같다. 
+
+## Algorithm 1: DPLL
+
+**Data:** CNF 절의 공식 F  
+**Result:** ⊨ F 또는 UNSAT
+
+### 불 상수 전파 (BCP)
+
+while F 안에 단위 절 (l)이 있을 때 do
+- F를 F[l ↦ true]로 둔다.
+
+if F가 true then return SAT
+
+### 탐색
+
+for F의 모든 변수 p에 대해 do
+- If DPLL(F[p ↦ true])가 SAT then return SAT
+- If DPLL(F[p ↦ false])가 SAT then return SAT
+
+return UNSAT
+
+### 결과 모델
+
+결과가 SAT일 때 DPLL이 반환하는 모델 I는, BCP와 탐색이 SAT을 반환하기까지 수행한 변수 대입들([l ↦ T], [p ↦ T])의 열에 암묵적으로 저장된다.
+
+
+이 과정을 `solver.py`에 `dpll()` 함수에 적용시켜보자. 
+
+
+## 구현 
+
+내가 DPLL을 이해한 바로는 단위 절을 쉽게 풀 수 있는 변수를 하나 찾고, 그 변수를 가지고 탐색을 확장해 나가는 것이다. 
+
+어떤 변수들의 값을 강제할 수 있는지를 찾는 것이 중요할 것이라 생각된다. 
+
+가장 먼저 세워볼 목표는 `dpll()`에 단위 전파를 구현하는 것이다. 이미 참인 절은 건너 뛰고, 
+참인 항 없이 미정 리터럴이 하나만 남으면 그 리터럴이 참이 되도록 변수 값을 정한다. 
+
+그전에 `interp.py`의 `value_of` 함수를 하나 고치고 가야 한다. 
+
+```python
+case Not(expr): 
+    return not value_of(expr, env)
+"""위가 원래 코드, 아래가 수정된 코드 """
+case Not(expr): 
+    ret = value_of(expr, env)
+    if ret == None : return None 
+    else : 
+        return not ret
+```
+이렇게 변경한 이유는 Python에서 `None`에 대한 처리 때문이다. 만약 `value_of`의 반환 결과가 `None`인 경우에 기대하는 값은 None으로 남아 있는 것인데, 
+`Not None`은 파이썬에서 True로 되므로 이 값을 고쳐야 이후에 우리가 할 작업이 편해진다. 
+
+
+### dpll()
+이미 구현을 완료 했고, top-down으로 어떻게 구현했는지 살펴보자. 
+
+```python 
+def dpll(expr: Expr, env=None):
+    initial = set_environment(expr)
+    if env is not None:
+        initial.update(env)
+    return search(clauses_of(expr), initial)
+```
+
+`set_environment`는 식에서 변수들을 찾아서 값들을 일단 None으로 다 초기화해주는 함수이다. 
+
+그러므로 dpll에서 가장 주의 깊게 봐야하는 곳은 `return search(clauses_of(expr), initial)`이다. 
+이때 두가지 함수가 호출된다. `search`, `clauses_of` 이다. 
+
+먼저 `clauses_of` 함수는 식을 분리하는 함수이다. 
+식에서 and 함수를 기준으로 절을 기준으로 분리하고 리터럴을 수집하는 함수이다. 
+
+그래야 해당 절에서 값이 강제되는지 찾을 수 있기 때문이다. 
+
+``` py
+def clauses_of(expr:Expr) -> list[list[Expr]] : 
+    match expr: 
+        case And( left, right ): 
+            return clauses_of(left) + clauses_of(right)
+        case _ : 
+            return [literals_of(expr)]
+```
+좀 더 자세히 설명하자면 `clauses_of`는 절을 분리하고 `literals_of`가 리터럴을 가져오는 함수이다. 
+그래서 반환되는 결과를 살펴보면 `[[P, Q], [not Q]]`와 같은 방식으로 분리가 되어 반환된다. 
+
+
+그 다음으로 `search`는 탐색과 백트래킹을 접목한 함수이다.
+
+`search(clauses, env)`를 호출할 때마다 같은 질문을 한다. 
+지금까지 `env`에 정한 값을 유지하면서 모든 절을 참으로 만들 수 있을까? 
+
+가능하면 그렇게 완성한 환경을 반환하고, 불가능하면 `None`을 반환한다. 
+예를 들어 `env["P"]`에 들어 있는 `None`은 “아직 P를 정하지 않았다”는 뜻이다. 
+그러나 `search`가 반환한 `None`은 “이번 선택으로는 해를 만들 수 없다”는 뜻이다.
+
+``` python
+def search(clauses, env) : 
+    if not propagte(clauses, env) : 
+        return None 
+
+    all_satisfied = all ( 
+        any(value_of(lit, env) is True for lit in clause 
+        )for clause in clauses
+    )
+
+    if all_satisfied : #모든 절이 참일 때 
+        return { name : value is True for name, value in env.items()}
+
+    name = next(name for name, value in env.items() if value is None)
+
+    for guess in (True, False):
+        branch = env.copy()
+        branch[name] = guess
+        result = search(clauses, branch)
+        if result is not None:
+            return result
+
+    return None
+``` 
+
+이때 `propagte`는 값을 전파하는 함수이다. 
+``` py
+def propagte(clauses, env) : 
+    while True : 
+        changed = False 
+
+        for clause in clauses : 
+            if all(value_of(lit, env) is False for lit in clause): 
+                return False # 이 절이 전부 거짓이므로 거짓임 
+
+            forced = unit_literal(clause, env) 
+            if forced is not None : 
+                assign_literal(forced, env) 
+                changed = True 
+        if not changed: 
+            return True # 지금까진 충돌없이 전파가 끝났음을 의미 
+```
+충돌이 없는지 검사하고 충돌이 없고 새로 강제되는 값이 없을 때까지 전파하는 함수이다. 
+
+#### 전파가 끝나면 무엇을 확인해야 할까?
+
+`propagte`가 `False`를 반환했다면 모든 리터럴이 거짓인 절을 발견한 것이다. 남은 변수에 어떤 값을 넣어도 그 절을 살릴 수 없으므로 `search`는 곧바로 `None`을 반환한다. `True`를 반환했다면 지금까지의 대입에 충돌이 없고 더 전파할 값이 없다는 뜻이다. 이때는 아직 만족되지 않은 절이 남아 있을 수 있다.
+
+그래서 다음 줄에서 `all_satisfied`를 구한다. 안쪽의 `any(...)`는 절 하나에 참인 리터럴이 있는지, 바깥의 `all(...)`은 모든 절이 그렇게 만족되는지 확인한다. 
+모든 절에 이미 참인 리터럴이 있다면 남은 미정 변수는 어느 쪽으로 정해도 된다. `value is True`는 이때 남은 `None`을 `False`로 채워 완성된 환경을 반환하기 위한 표현이다.
+
+#### 한 분기의 재귀 호출이 실패하면 어디로 돌아올까?
+
+충돌도 없고 아직 모든 절이 만족되지도 않았다면, `next(...)`로 값이 `None`인 변수 하나를 고른다. 
+예를 들어 `P`를 골랐다면 `for guess in (True, False)`의 첫 반복에서는 `P=True`로 가정한다. `result = search(clauses, branch)`에 도달한 부모 호출은 그 줄에서 자식 호출의 결과를 기다린다.
+
+다음 식에서 직접 따라가 보자. 처음에는 `P`와 `Q` 모두 미정이고, 예제에서는 `P`를 먼저 고른다고 하자.
+
+```text
+(not P or Q) and (not P or not Q) and (P or not Q)
+```
+
+| 호출 | 단위 전파에서 일어나는 일 | 다음 동작 |
+|---|---|---|
+| 부모 호출 | 세 절 모두 미정인 리터럴이 둘이라 강제할 값이 없다. | `P`를 골라 첫 번째 자식 호출을 시작한다. |
+| 첫 번째 자식, `P=True` | 첫 번째 절 때문에 `Q=True`가 된다. 그러면 두 번째 절의 `not P`와 `not Q`가 모두 거짓이다. | 충돌이므로 부모에게 `None`을 반환한다. |
+| 두 번째 자식, `P=False` | 앞의 두 절은 `not P` 덕분에 이미 참이다. 세 번째 절에서 `not Q`가 참이어야 하므로 `Q=False`가 된다. | 모든 절이 참이므로 `{"P": False, "Q": False}`를 반환한다. |
+
+첫 번째 자식이 끝나면 부모의 `result`에 `None`이 들어간다. 따라서 `if result is not None`을 건너뛰고 같은 부모 호출의 `for`문이 다음 값인 `False`로 넘어간다. 이 동작이 백트래킹이다. 매 반복마다 `branch = env.copy()`를 하므로 첫 번째 자식에서 강제한 `Q=True`는 그 자식의 복사본에만 남는다. 두 번째 자식은 부모의 `Q=None`에서 출발해 `Q=False`를 정할 수 있다.
+
+두 번째 자식이 해를 반환하면 이번에는 부모의 `if result is not None`이 참이 되어 `return result`로 같은 해를 돌려준다. 반대로 두 값 모두 실패하면 반복문 아래의 마지막 `return None`에 도달한다. 아무 값도 정하지 않고 시작한 맨 바깥 호출까지 `None`이 돌아왔을 때 전체 식을 UNSAT이라고 판단한다.
+
+
+이제 적당히 my-solver.py에서 dpll을 호출하도록 변경하면 완성이다. 
 

@@ -1,13 +1,14 @@
 from lexer import tokenize
 from parser import Parser
-from solver import solve
+from solver import solve, dpll
 
 def main(input_string: str) -> None: 
 
     tokens = tokenize(input_string)
     parser = Parser(tokens)
     expr = parser.parse_formula()
-    result = solve(expr)
+    #result = solve(expr)
+    result = dpll(expr)
     if result is not None:
         print("SAT:", result)
     else:

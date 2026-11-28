@@ -8,7 +8,10 @@ def value_of(expr : Expr, env = {}) -> bool:
         case Var(name): 
             return env[name]
         case Not(expr): 
-            return not value_of(expr, env)
+            ret = value_of(expr, env)
+            if ret == None : return None 
+            else : 
+                return not ret
         case And(left, right): 
             l_var = value_of(left, env)
             r_var = value_of(right, env)
@@ -29,6 +32,23 @@ def variables_of(expr : Expr) -> set[str]:
         case Or(left, right) : return variables_of(left) | variables_of(right)
         case _ : raise ValueError(f"Unknown expression: {expr}")
 
+# 절에서 리터럴들을 꺼내는 함수
+def literals_of(expr : Expr) -> list[Expr]:
+    match expr: 
+        case Or(left, right) : 
+            return literals_of(left) + literals_of(right)
+        case Var() | Not() | Bool() : 
+            return [expr]
+        case _ : raise ValueError(f"Unknown expression: {expr}")
+
+# CNF 식을 절 단위로 나누는 함수 
+
+def clauses_of(expr:Expr) -> list[list[Expr]] : 
+    match expr: 
+        case And( left, right ): 
+            return clauses_of(left) + clauses_of(right)
+        case _ : 
+            return [literals_of(expr)]
 
 if __name__ == "__main__":
     # (P ∨ Q) ∧ ¬P
@@ -36,6 +56,7 @@ if __name__ == "__main__":
     env = {"P": True, "Q": False}
 
     print(variables_of(formula))  # {'P', 'Q'}
+    print(literals_of(formula.right ))
     print(value_of(formula, {"P": False, "Q": True}))   # True
     print(value_of(formula, {"P": True,  "Q": True}))   # False
     print(value_of(formula, {"P": False, "Q": False}))  # False
